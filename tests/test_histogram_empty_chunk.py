@@ -28,6 +28,9 @@ def test_selected_events(histogram_module) -> None:
     # No event passed any selection: only event-level columns are written
     empty = pd.DataFrame({"event_weight_all": [1.0, 2.0], "centrality_min_all": [0.0, 0.0], "pt_hat": [5.0, 7.0]})
     assert not has_selected_events(empty)
+    # The analyzer's stub rows also keep the event identity
+    stubs = empty.assign(event_ID=[1, 2], vertex_x=[0.0, 0.1], vertex_y=[0.0, -0.1])
+    assert not has_selected_events(stubs)
     assert not has_selected_events(pd.DataFrame())
     with pytest.raises(ValueError, match="without event_weight"):
         has_selected_events(pd.DataFrame({"event_weight_all": [1.0], "hadron_pt_ch_alice": [[1.0]]}))

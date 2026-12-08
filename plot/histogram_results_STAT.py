@@ -33,9 +33,20 @@ ROOT.TH1.AddDirectory(False)
 
 logger = logging.getLogger(__name__)
 
-# Event-level columns an observables file may hold without any selected observable
+# Event-level columns an observables file may hold without any selected observable (the analyzer's stub rows
+# for empty events: all-event weight and centrality, pt-hat, and the event identity)
 _EVENT_LEVEL_COLUMNS = frozenset(
-    {"event_weight_all", "pt_hat", "centrality_min_all", "centrality_max_all", "centrality_min", "centrality_max"}
+    {
+        "event_weight_all",
+        "pt_hat",
+        "centrality_min_all",
+        "centrality_max_all",
+        "centrality_min",
+        "centrality_max",
+        "event_ID",
+        "vertex_x",
+        "vertex_y",
+    }
 )
 
 
