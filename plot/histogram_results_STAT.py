@@ -33,6 +33,50 @@ ROOT.TH1.AddDirectory(False)
 
 logger = logging.getLogger(__name__)
 
+# Event-level columns an observables file may hold without any selected observable
+_EVENT_LEVEL_COLUMNS = frozenset(
+    {"event_weight_all", "pt_hat", "centrality_min_all", "centrality_max_all", "centrality_min", "centrality_max"}
+)
+
+
+def has_selected_events(observables_df: pd.DataFrame) -> bool:
+    """Whether any event of the chunk passed an observable selection (has an ``event_weight``).
+
+    A chunk in which no event passed any selection has no ``event_weight`` column at all. It must then hold
+    only event-level columns, and ``event_weight_all`` if it has rows.
+
+    Raises:
+        ValueError: If observable columns come without ``event_weight``, or rows without ``event_weight_all``.
+    """
+    if "event_weight" in observables_df.columns:
+        return bool(observables_df["event_weight"].notna().any())
+    unexpected = set(observables_df.columns) - _EVENT_LEVEL_COLUMNS
+    if unexpected:
+        msg = f"Observable columns without event_weight: {sorted(unexpected)}"
+        raise ValueError(msg)
+    if len(observables_df) and "event_weight_all" not in observables_df.columns:
+        msg = "An observables file with rows but no selected events needs event_weight_all"
+        raise ValueError(msg)
+    return False
+
+
+def configured_centralities(config: dict) -> list[list[float]]:
+    """Centrality bins of all enabled observables in the analysis config, in first-seen order."""
+    result: list[list[float]] = []
+    for group in config.values():
+        if not isinstance(group, dict):
+            continue
+        for block in group.values():
+            if not isinstance(block, dict) or not block.get("enabled", True):
+                continue
+            for pair in block.get("centrality", []):
+                if not isinstance(pair, list) or len(pair) != 2 or not 0 <= pair[0] < pair[1] <= 100:
+                    msg = f"Invalid configured centrality: {pair!r}"
+                    raise ValueError(msg)
+                if pair not in result:
+                    result.append(list(pair))
+    return result
+
 # The set of encoder-migrated jet/substructure observables now lives in plot_results_STAT_utils
 # (ENCODER_MIGRATED_JET_OBSERVABLES) so the histogrammer and plotter share one source of truth.
 # Referenced below as plot_results_STAT_utils.ENCODER_MIGRATED_JET_OBSERVABLES.
@@ -167,7 +211,7 @@ class HistogramResults(common_base.CommonBase):
     # -------------------------------------------------------------------------------------------
     def histogram_results(self):
         # only executed if there is at least one non-empty event
-        if self.observables_df["event_weight"].notna().sum() > 0:
+        if has_selected_events(self.observables_df):
             # Hadron histograms
             self.histogram_hadron_observables(observable_type="hadron")
 
@@ -209,6 +253,10 @@ class HistogramResults(common_base.CommonBase):
 
         else:
             logger.warning("\tThere are no entries in the observables df. Will only write event level QA.")
+            if self.is_AA:
+                # The chunk's events still count in the normalization of every configured centrality bin:
+                # write their all-event weight sums (no selected weights are fabricated).
+                self.observable_centrality_list = configured_centralities(self.config)
 
         # QA histograms
         # NOTE: These histograms still work even if there are no observables (well, at least many of them,
