@@ -86,6 +86,14 @@ def available_hepdata_files_in_block(block: dict[str, Any]) -> list[str]:
 
 
 ################################################################
+def _same_range(a, b):
+    """Compare two "low_high" range labels numerically ("60_80" equals "60.0_80.0")."""
+    try:
+        return [float(x) for x in str(a).split("_")] == [float(x) for x in str(b).split("_")]
+    except ValueError:
+        return str(a) == str(b)
+
+
 def _is_blank_value(value):
     """A HEPData dependent value that holds no measurement ('-' or empty)."""
     return value is None or (isinstance(value, str) and value.strip() in ("", "-"))
@@ -398,6 +406,15 @@ class PlotUtils(common_base.CommonBase):
             if i + 1 < len(pt_edges):
                 desired["jet_pt"] = f"{pt_edges[i]}_{pt_edges[i + 1]}"
 
+        # Some data blocks name the jet-pT bin `pt` instead of `jet_pt` (2.76 TeV mass_alice: one
+        # PbPb table per jet-pT bin, keyed { pt: 60.0_80.0 }). An unknown key imposes no condition,
+        # so every jet-pT bin used to match the first table. Treat `pt` as the jet-pT bin only where
+        # it varies across the tables; a single `pt` value (e.g. a hadron or jet spectrum's overall
+        # range) cannot select a table and is left alone.
+        pt_values = {str(e.get("parameters", {})["pt"]) for e in expanded if "pt" in e.get("parameters", {})}
+        if "jet_pt" in desired and len(pt_values) > 1:
+            desired["pt"] = desired["jet_pt"]
+
         # Sub-observable parameters (jet_grooming_settings, jet_axis, ...) the caller has already
         # encoded in the data-block convention (GroomingSettingsSpec/JetAxisDifferenceSpec encoding,
         # which carries the "SD_"/"DyG_" prefix -- distinct from the analyzer's storage encoding).
@@ -413,6 +430,10 @@ class PlotUtils(common_base.CommonBase):
             # condition on it.
             for k, v in entry_params.items():
                 if k in desired:
+                    if k == "pt":
+                        if not _same_range(v, desired[k]):
+                            return False
+                        continue
                     a = f"{float(v):g}" if k == "jet_R" else str(v)
                     if a != desired[k]:
                         return False
@@ -627,8 +648,21 @@ class PlotUtils(common_base.CommonBase):
             else:
                 y_err = np.zeros(n)
 
+        # Optional asymmetric systematics (y_sys_low / y_sys_high, magnitudes), added to the
+        # statistical y_err in quadrature -- the same combination tgraph_from_data_block makes.
+        def _sys(name):
+            if name not in data[key]:
+                return np.zeros(n)
+            values = data[key][name]
+            if isinstance(values[0], list):
+                values = values[centrality_index]
+            return np.abs(np.array(values, dtype=float))
+
+        y_err_low = np.sqrt(y_err**2 + _sys("y_sys_low") ** 2)
+        y_err_high = np.sqrt(y_err**2 + _sys("y_sys_high") ** 2)
+
         # Construct TGraph
-        g = ROOT.TGraphAsymmErrors(n, x, y, np.zeros(n), np.zeros(n), y_err, y_err)
+        g = ROOT.TGraphAsymmErrors(n, x, y, np.zeros(n), np.zeros(n), y_err_low, y_err_high)
 
         return g  # noqa: RET504
 
