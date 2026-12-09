@@ -229,7 +229,10 @@ hadron:
     #y_min_pp: 2e-8
     #y_max_pp: 1e-2
     skip_pp: True
-    skip_AA_ratio: True  # no pp reference at 2.76 TeV -> compare the PbPb pion yield (MC vs data)
+    # R_AA against ALICE's R_AA (ratio Tables 7-10). The model AA spectrum is normalized per binary collision,
+    # like pp (cross section / weight sum / sigma_inel), not as ALICE's per-event invariant yield, so a PbPb
+    # spectrum comparison is off by a pT-dependent factor (2 pi pT / N_coll). R_AA needs the 2.76 TeV pp reference.
+    skip_AA_ratio: False
 
     #hepdata_AA_dir: ["Table 7", "Table 8", "Table 9", "Table 10"]
     #hepdata_AA_gname: "Graph1D_y1"
@@ -349,7 +352,8 @@ hadron:
     #y_min_pp: 2e-8
     #y_max_pp: 1e-2
     skip_pp: True
-    skip_AA_ratio: True  # no pp reference at 2.76 TeV -> compare the PbPb pi0 yield (MC vs data)
+    # R_AA against ALICE's R_AA (ratio Tables 5-6), as in STAT production (see pt_pi_alice).
+    skip_AA_ratio: False
 
     #hepdata_AA_dir: ["Table 5", "Table 6"]
     #hepdata_AA_gname: "Graph1D_y1"
@@ -2194,7 +2198,10 @@ hadron_trigger_chjet:
     #y_min_pp: 2e-5
     #y_max_pp: 2e-1
     skip_pp: True
-    skip_AA_ratio: True  # no pp reference at 2.76 TeV -> compare the PbPb Delta_recoil distribution (MC vs data)
+    # The data (Tables 32-34) are Delta_I_AA = Delta_recoil(PbPb)/Delta_recoil(PYTHIA), a ratio, so compare the
+    # model's AA/pp. (With skip_AA_ratio the empty `spectra` entry fell back to these ratio tables and the PbPb
+    # distribution was compared with a ratio.) Needs a pp reference that holds this observable.
+    skip_AA_ratio: False
 
     #hepdata_AA_dir_R0.2: "Table 32"
     #hepdata_AA_dir_R0.4: "Table 33"
@@ -2266,7 +2273,9 @@ hadron_trigger_chjet:
   # Fig 11
   # Note: HEPData is the distribution, not the ratio
   dphi_alice:
-    enabled: true
+    # Disabled: on a reference run (24 tasks at one design point) the PbPb Phi(Delta phi) prediction is
+    # about 30x below the data (Table 37); its per-trigger normalization is not validated yet.
+    enabled: false
     urls:
       inspire_hep: https://inspirehep.net/literature/1376027
       hepdata: https://www.hepdata.net/record/ins1376027

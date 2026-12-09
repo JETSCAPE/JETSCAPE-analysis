@@ -86,6 +86,37 @@ def available_hepdata_files_in_block(block: dict[str, Any]) -> list[str]:
 
 
 ################################################################
+def _is_blank_value(value):
+    """A HEPData dependent value that holds no measurement ('-' or empty)."""
+    return value is None or (isinstance(value, str) and value.strip() in ("", "-"))
+
+
+def _dependent_values(hd, entry):
+    """The dependent-variable values the matched entry selects (1-based `index`), or None."""
+    try:
+        index = int((entry or {}).get("index", 1))
+        return hd["dependent_variables"][index - 1]["values"]
+    except (KeyError, IndexError, TypeError, ValueError):
+        return None
+
+
+def _drop_blank_rows(ind_values, dep_values):
+    """Drop the rows that hold no measurement, as a fallback for an unusable axis.
+
+    Some HEPData tables interleave value-less rows on a coarser binning with the measured fine bins, so the bin
+    edges overlap. E.g. ALICE pi+- R_AA at 2.76 TeV (ins1377750, Tables 7-10) adds blank 6-7, 8-10, 10-12, 12-15
+    and 15-20 GeV rows. Without them the measured rows form a clean binning (equal to the spectra Table 1). Returns
+    (ind_values, dep_values) without those rows, or None if there is nothing to drop or the rows don't pair up.
+    """
+    if not ind_values or not dep_values or len(ind_values) != len(dep_values):
+        return None
+    keep = [i for i, dv in enumerate(dep_values) if not _is_blank_value((dv or {}).get("value"))]
+    if not keep or len(keep) == len(dep_values):
+        return None
+    logger.info(f"\tDropping {len(dep_values) - len(keep)} HEPData rows without a value to recover the binning")
+    return [ind_values[i] for i in keep], [dep_values[i] for i in keep]
+
+
 def _center_only(values) -> bool:
     """True for HEPData independent values given as single numbers, without low/high edges."""
     return bool(values) and all(isinstance(v, dict) and "value" in v and "low" not in v for v in values)
@@ -439,7 +470,13 @@ class PlotUtils(common_base.CommonBase):
 
         # Bin edges come from the first independent variable.
         indep = (hd or {}).get("independent_variables") or []
-        axis = self._axis_from_independent_values(indep[0].get("values") if indep else None)
+        ind_values = indep[0].get("values") if indep else None
+        axis = self._axis_from_independent_values(ind_values)
+        if axis is None:
+            dep_values = _dependent_values(hd, _entry)
+            kept = _drop_blank_rows(ind_values, dep_values)
+            if kept is not None:
+                axis = self._axis_from_independent_values(kept[0])
         if axis is None:
             logger.warning(f"\t{observable}: cannot determine bin edges from independent variable")
             return np.array([])
@@ -640,6 +677,11 @@ class PlotUtils(common_base.CommonBase):
             logger.warning(f"\tdependent_variables[{index - 1}] not found for {observable}")
             return None
         axis = self._data_axis(ind_values, block, observable)
+        if axis is None:
+            kept = _drop_blank_rows(ind_values, dep_values)
+            if kept is not None:
+                ind_values, dep_values = kept
+                axis = self._data_axis(ind_values, block, observable)
         if axis is None or not dep_values:
             logger.warning(f"\tEmpty/unusable values for {observable}")
             return None
