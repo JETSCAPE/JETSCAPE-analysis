@@ -393,6 +393,12 @@ class HistogramResults(common_base.CommonBase):
                 bins = self.plot_utils.bins_from_config(
                     block, self.sqrts, observable_type, observable, centrality, centrality_index, is_AA=self.is_AA
                 )
+                # pp run, R_AA observable without a measured pp spectrum (ALICE pi/pi0, PHENIX pi0): book the pp
+                # reference on the R_AA table's binning, or it is never booked and R_AA has no denominator.
+                if not self.is_AA and not bins.any() and not block.get("skip_AA_ratio", False):
+                    bins = self.plot_utils.bins_from_config(
+                        block, self.sqrts, observable_type, observable, centrality, centrality_index, is_AA=True
+                    )
                 if not bins.any():
                     continue
 

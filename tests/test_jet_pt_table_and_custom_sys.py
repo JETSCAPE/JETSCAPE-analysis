@@ -18,6 +18,7 @@ try:
 
     DATA = Path(hepdata_utils.BASE_DATA_DIR) / "data" / "2760" / "inclusive_chjet" / "mass_alice"
 except ImportError:  # pragma: no cover
+    hepdata_utils = None
     DATA = Path("/nonexistent")
 
 
@@ -97,3 +98,70 @@ def test_custom_data_without_systematics_is_unchanged(monkeypatch):
     *_rest, eyl, eyh = root.TGraphAsymmErrors.call_args.args
     np.testing.assert_allclose(eyl, raw["data_pp_R0.3_pt2"]["y_err"][1])
     np.testing.assert_allclose(eyh, raw["data_pp_R0.3_pt2"]["y_err"][1])
+
+
+@pytest.mark.parametrize(("is_AA", "centrality_index", "pt_index"), [(False, 0, 1), (True, 3, 0), (True, 0, 3)])
+def test_xj_atlas_statistical_and_systematic_errors(monkeypatch, is_AA, centrality_index, pt_index):
+    """xj_atlas carries the ATLAS statistical errors (y_err) and systematics (y_sys_*), added in quadrature."""
+    block = _block(2760, "dijet_trigger_jet", "xj_atlas")
+    monkeypatch.chdir(REPO)
+    raw = yaml.safe_load((REPO / "data/STAT/2760/dijet_trigger_jet/xj_atlas/custom_data.yaml").read_text())
+    with mock.patch.object(plot_utils, "ROOT") as root:
+        plot_utils.PlotUtils().tgraph_from_yaml(
+            block, is_AA, 2760, "dijet_trigger_jet", "xj_atlas", centrality_index, f"_R0.4_pt{pt_index}"
+        )
+    _n, _x, y, _exl, _exh, eyl, eyh = root.TGraphAsymmErrors.call_args.args
+    entry = raw[f"data_{'AA' if is_AA else 'pp'}_R0.4_pt{pt_index}"]
+    pick = (lambda v: v[centrality_index]) if is_AA else (lambda v: v)
+    np.testing.assert_allclose(y, pick(entry["y"]))
+    np.testing.assert_allclose(eyh, np.hypot(pick(entry["y_err"]), pick(entry["y_sys_high"])))
+    np.testing.assert_allclose(eyl, eyh)
+
+
+def test_xj_atlas_pp_first_bin_against_the_atlas_histograms(monkeypatch):
+    """pp.R04.Aug19.root, h0_pt1, lowest non-zero xJ bin: TH1 error 0.008884 (stat), graph 0.012916 (sys)."""
+    monkeypatch.chdir(REPO)
+    with mock.patch.object(plot_utils, "ROOT") as root:
+        plot_utils.PlotUtils().tgraph_from_yaml(
+            _block(2760, "dijet_trigger_jet", "xj_atlas"), False, 2760, "dijet_trigger_jet", "xj_atlas", 0, "_R0.4_pt1"
+        )
+    *_rest, _eyl, eyh = root.TGraphAsymmErrors.call_args.args
+    assert eyh[0] == pytest.approx(np.hypot(0.008883896361949218, 0.012915994224009826))
+
+
+def test_nsubjettiness_alice_uses_the_kt_table():
+    """The analysis computes tau2/tau1 with KT_Axes, so the config must point at ALICE's kT-reclustering table."""
+    analysis = (REPO / "jetscape_analysis/analysis/analyze_events_STAT.py").read_text()
+    assert "axis_definition = fjcontrib.KT_Axes()" in analysis
+    block = _block(2760, "hadron_trigger_chjet", "nsubjettiness_alice")
+    table = block["data"]["AA"]["hepdata"]["ratio"]["tables"][0]["table"]
+    assert table == r"$\frac{\tau_{2}}{\tau_{1}}$ with $k_{T}$ reclustering in Pb-Pb"
+    if hepdata_utils is None:  # pragma: no cover
+        pytest.skip("hepdata_utils not importable")
+    base = Path(hepdata_utils.BASE_DATA_DIR)
+    database = yaml.safe_load((base / "hepdata_database.yaml").read_text())
+    entry = next(e for e in database["2760/hadron_trigger_chjet/nsubjettiness_alice"] if e["inspire_hep_id"] == 1862792)
+    data = yaml.safe_load((base / "data" / entry["directory"] / entry["tables_to_filenames"][table]).read_text())
+    assert [v["value"] for v in data["dependent_variables"][0]["values"]] == [0.28, 1.36, 2.45, 0.91]
+
+
+@pytest.mark.parametrize("table", ["Pt60_80", "Pt80_100", "Pt100_120"])
+def test_mass_alice_bins_cover_every_pbpb_point(table):
+    """The configured bins must reach every ALICE Pb-Pb jet-mass point (the 80-120 GeV tables run to 26 GeV)."""
+    files = list(DATA.glob(f"HEPData-ins1512107-v1-yaml/JetMassALICE_MassPbPb_{table}.yaml"))
+    if not files:  # pragma: no cover
+        pytest.skip("curation data not available")
+    data = yaml.safe_load(files[0].read_text())
+    x = np.array([v["value"] for v in data["independent_variables"][0]["values"]], dtype=float)
+    bins = np.array(_block(2760, "inclusive_chjet", "mass_alice")["bins"], dtype=float)
+    assert np.all((x > bins[0]) & (x < bins[-1]))
+    # one point per bin, at its centre
+    np.testing.assert_allclose(x, 0.5 * (bins[:-1] + bins[1:])[: len(x)])
+
+
+def test_no_double_one_over_pt():
+    """Spectra the plotter already divides by 2 pi pT per bin must not also carry `scale_by: 1/pt` (double 1/pT)."""
+    plotter = (REPO / "plot/plot_results_STAT.py").read_text()
+    for sqrts, observable_type, observable in [(200, "hadron", "pt_ch_star"), (200, "hadron", "pt_pi0_phenix")]:
+        assert f'observable == "{observable}"' in plotter
+        assert "scale_by" not in _block(sqrts, observable_type, observable), observable

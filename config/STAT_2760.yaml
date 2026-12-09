@@ -1000,7 +1000,9 @@ inclusive_chjet:
 
     #hepdata: "HEPData-ins1512107-v1-root.root"
 
-    bins: [0., 2, 4, 6, 8, 10, 12, 14, 16, 18]
+    # ALICE Tables 5/6 (80-100, 100-120 GeV) reach 26 GeV, Table 4 (60-80) 22 GeV. Until 9 Dec 2026 the bins stopped at
+    # 18 GeV, where the data hold only 96% / 88%, while the model was normalized to 1 there. Pt0 compares 11 of 13 bins.
+    bins: [0., 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26]
     #xtitle: "#it{m}_{jet}"
 
     #hepdata_pp_dir_R0.4_pt0: "Table 1"
@@ -2364,7 +2366,10 @@ hadron_trigger_chjet:
   #       - pi - dPhi < 0.6 for accepting recoil jets
   #       - |eta_jet| < 0.9 - R
   # There is no pp reference at 2.76 TeV -- we consider only the Pb-Pb distribution
-  # TODO(RJE): We consider only tau2/tau1 w/CA reclustering for now
+  # tau2/tau1 is computed with exclusive kT axes (fjcontrib.KT_Axes, analyze_events_STAT.py), so it is compared
+  # with ALICE's kT-reclustering table. Until 9 Dec 2026 the config used the C/A table, which the computed
+  # observable does not match (chi2/bin about 12 -> about 3.6 with the kT table, full-map96 79f7f1d).
+  # Comparing to C/A or Soft Drop would need those axes computed in the analysis (per-task rerun).
   nsubjettiness_alice:
     enabled: true
     urls:
@@ -2450,7 +2455,7 @@ hadron_trigger_chjet:
               - parameters: { centrality: "0_10", eta: "0.9", jet_R: "0.4", jet_pt: 40.0_60.0 }
                 systematics_names: { stat: stat, sys: sys }
                 additional_systematics: {}
-                table: '$\frac{\tau_{2}}{\tau_{1}}$ with CA reclustering in Pb-Pb' # fixed: config name lacked $ and backslashes -> did not resolve
+                table: '$\frac{\tau_{2}}{\tau_{1}}$ with $k_{T}$ reclustering in Pb-Pb'
                 index: "1"
 
 #------------------------------------------------------------------

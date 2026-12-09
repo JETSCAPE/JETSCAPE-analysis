@@ -100,12 +100,15 @@ hadron:
     #ytitle_pp: "#frac{1}{2#pip_{T}} #frac{d^{2}#it{#sigma}}{d#it{p}_{T}d#it{#eta}} #left[mb GeV^{2}#right]"
     #y_min_pp: 2e-12
     #y_max_pp: 1e-4
-    scale_by: "1/pt"
+    # The plotter divides these spectra by 2 pi pT per bin (divide_by_bin_center, 4a5d722), so no `scale_by: "1/pt"`
+    # here: until 9 Dec 2026 both applied, a double 1/pT (spectrum comparisons only; it cancels in R_AA).
     # ins1127262 carries no p+p pi0 spectrum (Figure 5 is 11 Au+Au centrality columns,
-    # 0-5% ... 80-93% + 0-93%), so there is no pp reference to bin the R_AA denominator
-    # from -> compare the measured Au+Au distribution (Figure 5) instead of forming R_AA.
+    # 0-5% ... 80-93% + 0-93%), so there is no pp data panel.
     skip_pp: true
-    skip_AA_ratio: true
+    # R_AA against PHENIX Figure 11, as in STAT production. The model AA spectrum is normalized per binary collision
+    # (pp-equivalent), so comparing it with the per-event Au-Au yield (Figure 5) put it about 1/N_coll below the data.
+    # No measured pp spectrum is needed: the pp run books the reference on the Figure 11 binning (histogram_results_STAT).
+    skip_AA_ratio: false
 
     #hepdata_AA_dir: "Figure 11"
     #hepdata_AA_gname: ["Graph1D_y1", "Graph1D_y2", "Graph1D_y3", "Graph1D_y4", "Graph1D_y5"]
@@ -218,7 +221,8 @@ hadron:
     #ytitle_pp: "E #frac{d^{3}#it{#sigma}_{ch}}{d^{3}#it{p}} #left[b GeV^{-2}c^{3}#right]"
     #y_min_pp: 2e-10
     #y_max_pp: 2e2
-    scale_by: "1/pt"
+    # The plotter divides these spectra by 2 pi pT per bin (divide_by_bin_center, 4a5d722), so no `scale_by: "1/pt"`
+    # here: until 9 Dec 2026 both applied, a double 1/pT (spectrum comparisons only; it cancels in R_AA).
 
     #hepdata_AA_dir: "Table 3"
     #hepdata_AA_gname: ["Graph1D_y1", "Graph1D_y2", "Graph1D_y3", "Graph1D_y4"]
