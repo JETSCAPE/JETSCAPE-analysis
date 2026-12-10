@@ -86,6 +86,11 @@ def available_hepdata_files_in_block(block: dict[str, Any]) -> list[str]:
 
 
 ################################################################
+def _center_only(values) -> bool:
+    """True for HEPData independent values given as single numbers, without low/high edges."""
+    return bool(values) and all(isinstance(v, dict) and "value" in v and "low" not in v for v in values)
+
+
 class PlotUtils(common_base.CommonBase):
     # ---------------------------------------------------------------
     # Constructor
@@ -238,6 +243,42 @@ class PlotUtils(common_base.CommonBase):
             centers = 0.5 * (edges[1:] + edges[:-1])
             return edges, centers, centers - edges[:-1], edges[1:] - centers
         return None
+
+    # ---------------------------------------------------------------
+    # Axis of the data graph. A table that gives one pT per point (no edges), with
+    # edges set in the config `bins`: each point goes to the configured bin that
+    # contains it, as in the histogram. The point is the mean pT of its bin, not the
+    # centre, so midpoint edges would be wrong (e.g. CMS tables that give the mean pT of each bin).
+    # ---------------------------------------------------------------
+    def _data_axis(self, ind_values, block, observable):
+        if block.get("bins") is not None and _center_only(ind_values):
+            return self._axis_from_config_bins(ind_values, block["bins"], observable)
+        return self._axis_from_independent_values(ind_values)
+
+    # ---------------------------------------------------------------
+    # Place center-only HEPData points in configured bins.
+    # Returns (edges, centers, exl, exh) aligned with `values`: each point gets the
+    # center and half-widths of the configured bin that contains it, or NaN if it is
+    # outside the configured range. None if two points fall in one bin.
+    # ---------------------------------------------------------------
+    @staticmethod
+    def _axis_from_config_bins(values, bins, observable=""):
+        edges = np.asarray(bins, dtype=np.float64)
+        raw = np.array([float(v["value"]) for v in values], dtype=np.float64)
+        index = np.searchsorted(edges, raw, side="right") - 1
+        inside = (index >= 0) & (index < edges.size - 1)
+        used = index[inside]
+        if used.size != np.unique(used).size:
+            logger.warning(f"\t{observable}: two data points fall in one configured bin; check `bins`")
+            return None
+        centers = np.full(raw.size, np.nan)
+        exl = np.full(raw.size, np.nan)
+        exh = np.full(raw.size, np.nan)
+        mid = 0.5 * (edges[1:] + edges[:-1])
+        centers[inside] = mid[used]
+        exl[inside] = mid[used] - edges[used]
+        exh[inside] = edges[used + 1] - mid[used]
+        return edges, centers, exl, exh
 
     # ---------------------------------------------------------------
     # Resolve the HEPData YAML table for a new-schema `data:` block.
@@ -598,7 +639,7 @@ class PlotUtils(common_base.CommonBase):
         except (KeyError, IndexError, TypeError):
             logger.warning(f"\tdependent_variables[{index - 1}] not found for {observable}")
             return None
-        axis = self._axis_from_independent_values(ind_values)
+        axis = self._data_axis(ind_values, block, observable)
         if axis is None or not dep_values:
             logger.warning(f"\tEmpty/unusable values for {observable}")
             return None
@@ -612,6 +653,8 @@ class PlotUtils(common_base.CommonBase):
         for i, dv in enumerate(dep_values):
             if i >= len(centers):
                 break
+            if np.isnan(centers[i]):  # outside the configured bins
+                continue
             val = dv.get("value")
             if val is None or (isinstance(val, str) and val.strip() in ("", "-")):
                 continue
