@@ -625,9 +625,10 @@ class PlotUtils(common_base.CommonBase):
                 var_lo += elo * elo
                 var_hi += ehi * ehi
             for frac in additional_syst.values():
-                a = abs(yv) * float(frac)
-                var_lo += a * a
-                var_hi += a * a
+                # A scalar is symmetric; a pair is [low, high] (build_tables._additional_fractions)
+                frac_lo, frac_hi = (frac, frac) if np.isscalar(frac) else frac
+                var_lo += (abs(yv) * float(frac_lo)) ** 2
+                var_hi += (abs(yv) * float(frac_hi)) ** 2
             x.append(float(centers[i]))
             exl.append(float(exls[i]))
             exh.append(float(exhs[i]))
