@@ -12,7 +12,7 @@ Written per entry:
   y_sys_low, y_sys_high
              systematic error, sqrt((low^2 + high^2)/2) of the graph (ROOT's GetErrorY; ratio: pp and Pb-Pb
              added in quadrature, relative, i.e. treated as uncorrelated)
-The plotter adds y_err and y_sys in quadrature. Before 9 Dec 2026 the file held the systematic errors only.
+The plotter adds y_err and y_sys in quadrature.
 
 Usage: python3 make_custom_data.py   (in this directory; needs uproot)
 """
