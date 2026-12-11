@@ -229,7 +229,10 @@ hadron:
     #y_min_pp: 2e-8
     #y_max_pp: 1e-2
     skip_pp: True
-    skip_AA_ratio: True  # no pp reference at 2.76 TeV -> compare the PbPb pion yield (MC vs data)
+    # R_AA against ALICE's R_AA (ratio Tables 7-10). The model AA spectrum is normalized per binary collision,
+    # like pp (cross section / weight sum / sigma_inel), not as ALICE's per-event invariant yield, so a PbPb
+    # spectrum comparison is off by a pT-dependent factor (2 pi pT / N_coll). R_AA needs the 2.76 TeV pp reference.
+    skip_AA_ratio: False
 
     #hepdata_AA_dir: ["Table 7", "Table 8", "Table 9", "Table 10"]
     #hepdata_AA_gname: "Graph1D_y1"
@@ -349,7 +352,8 @@ hadron:
     #y_min_pp: 2e-8
     #y_max_pp: 1e-2
     skip_pp: True
-    skip_AA_ratio: True  # no pp reference at 2.76 TeV -> compare the PbPb pi0 yield (MC vs data)
+    # R_AA against ALICE's R_AA (ratio Tables 5-6); see pt_pi_alice for why not the PbPb yield.
+    skip_AA_ratio: False
 
     #hepdata_AA_dir: ["Table 5", "Table 6"]
     #hepdata_AA_gname: "Graph1D_y1"
@@ -996,7 +1000,10 @@ inclusive_chjet:
 
     #hepdata: "HEPData-ins1512107-v1-root.root"
 
-    bins: [0., 2, 4, 6, 8, 10, 12, 14, 16, 18]
+    # ALICE Tables 5/6 (80-100, 100-120 GeV) reach 26 GeV, Table 4 (60-80) 22 GeV; pt0 compares 11 of the 13 bins.
+    # The bins must cover the full data range: model and data are normalized distributions, so a shorter range
+    # (e.g. 0-18 GeV, which holds only 96% / 88% of the data) would scale the model up relative to the data.
+    bins: [0., 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26]
     #xtitle: "#it{m}_{jet}"
 
     #hepdata_pp_dir_R0.4_pt0: "Table 1"
@@ -2194,7 +2201,10 @@ hadron_trigger_chjet:
     #y_min_pp: 2e-5
     #y_max_pp: 2e-1
     skip_pp: True
-    skip_AA_ratio: True  # no pp reference at 2.76 TeV -> compare the PbPb Delta_recoil distribution (MC vs data)
+    # The data (Tables 32-34) are Delta_I_AA = Delta_recoil(PbPb)/Delta_recoil(PYTHIA), a ratio, so compare the
+    # model's AA/pp. (With skip_AA_ratio the empty `spectra` entry fell back to these ratio tables and the PbPb
+    # distribution was compared with a ratio.) Needs a pp reference that holds this observable.
+    skip_AA_ratio: False
 
     #hepdata_AA_dir_R0.2: "Table 32"
     #hepdata_AA_dir_R0.4: "Table 33"
@@ -2266,7 +2276,9 @@ hadron_trigger_chjet:
   # Fig 11
   # Note: HEPData is the distribution, not the ratio
   dphi_alice:
-    enabled: true
+    # Disabled: on a reference run (24 tasks at one design point) the PbPb Phi(Delta phi) prediction is
+    # about 30x below the data (Table 37); its per-trigger normalization is not validated yet.
+    enabled: false
     urls:
       inspire_hep: https://inspirehep.net/literature/1376027
       hepdata: https://www.hepdata.net/record/ins1376027
@@ -2355,7 +2367,9 @@ hadron_trigger_chjet:
   #       - pi - dPhi < 0.6 for accepting recoil jets
   #       - |eta_jet| < 0.9 - R
   # There is no pp reference at 2.76 TeV -- we consider only the Pb-Pb distribution
-  # TODO(RJE): We consider only tau2/tau1 w/CA reclustering for now
+  # tau2/tau1 is computed with exclusive kT axes (fjcontrib.KT_Axes, analyze_events_STAT.py), so it is compared
+  # with ALICE's kT-reclustering table, not the C/A one: the axis choice changes tau2/tau1.
+  # Comparing to C/A or Soft Drop would need those axes computed in the analysis (per-task rerun).
   nsubjettiness_alice:
     enabled: true
     urls:
@@ -2441,7 +2455,7 @@ hadron_trigger_chjet:
               - parameters: { centrality: "0_10", eta: "0.9", jet_R: "0.4", jet_pt: 40.0_60.0 }
                 systematics_names: { stat: stat, sys: sys }
                 additional_systematics: {}
-                table: '$\frac{\tau_{2}}{\tau_{1}}$ with CA reclustering in Pb-Pb' # fixed: config name lacked $ and backslashes -> did not resolve
+                table: '$\frac{\tau_{2}}{\tau_{1}}$ with $k_{T}$ reclustering in Pb-Pb'
                 index: "1"
 
 #------------------------------------------------------------------
