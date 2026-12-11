@@ -59,6 +59,7 @@ import pathlib
 import pickle
 import random
 import re
+import shlex
 import subprocess
 import sys
 import time
@@ -83,6 +84,9 @@ simplefilter(action="ignore", category=pd.errors.PerformanceWarning)
 
 
 logger = logging.getLogger(__name__)
+
+# Interpreter for the helper scripts this module launches: the one running it, not whatever `python3` is on PATH.
+PYTHON_BIN = shlex.quote(sys.executable)
 
 
 # Configuration options
@@ -126,6 +130,7 @@ randomize_run_order = (
 force_download = False
 download_threads = 5  # number of threads to download from OSN
 n_cores = 20  # only used for merging with hadd
+n_plot_processes = None  # AA plotting processes run at once; None: n_cores. 1 runs them one by one
 n_tasks = 50  # number of analysis tasks to be submitted to local_analysis_facility
 max_n_slurm_jobs = 50
 skip_run_binomial = False
@@ -173,6 +178,35 @@ if analysis_version != -1:
     local_base_output_dir = local_base_output_dir / f"version{analysis_version}"
 final_state_hadrons_download_location = local_base_output_dir / "final_state_hadrons_per_run"
 reananalysis_output_location_base = local_base_output_dir / "histograms_per_run"
+_import_time_paths = {
+    "base_bookkeeping_path": base_bookkeeping_path,
+    "final_state_hadrons_download_location": final_state_hadrons_download_location,
+    "reananalysis_output_location_base": reananalysis_output_location_base,
+}
+
+
+def _resolve_paths() -> None:
+    """Use the location settings in effect when main() runs, not those at import.
+
+    The settings may be edited above, set by `configure_stages`, or assigned on the imported module.
+    Paths may be given as str or Path. A derived location that was not itself reassigned follows its base.
+    """
+    # This module is configured through its module-level settings.
+    global stat_xsede_2021_dir, jetscape_analysis_dir, local_base_output_dir  # noqa: PLW0603
+    stat_xsede_2021_dir = Path(stat_xsede_2021_dir)
+    jetscape_analysis_dir = Path(jetscape_analysis_dir)
+    local_base_output_dir = Path(local_base_output_dir)
+    derived = {
+        "base_bookkeeping_path": stat_xsede_2021_dir / "docs" / "DataManagement",
+        "final_state_hadrons_download_location": local_base_output_dir / "final_state_hadrons_per_run",
+        "reananalysis_output_location_base": local_base_output_dir / "histograms_per_run",
+    }
+    current = {name: globals()[name] for name in derived}
+    for name, value in derived.items():
+        if current[name] is _import_time_paths[name]:
+            globals()[name] = value
+        else:
+            globals()[name] = Path(current[name])
 
 
 def parse_table_key(key: str, observables: dict[str, list[str]]) -> tuple[str, str, str, list[str], str] | None:
@@ -211,6 +245,23 @@ def parse_table_key(key: str, observables: dict[str, list[str]]) -> tuple[str, s
                 return category, observable, subobservable, [centrality_min, centrality_max], observable_label
     logger.warning(f"Key matches no configured observable, skipping it in the tables: {key}")
     return None
+
+
+def _run_plot_commands(commands: list[str], n_processes: int) -> None:
+    """Run the plotting commands, at most n_processes at once, and fail if any of them fails."""
+    if n_processes <= 1:
+        for cmd in commands:
+            subprocess.run(cmd, check=True, shell=True)
+        return
+    failed = []
+    for start in range(0, len(commands), n_processes):
+        batch = [(cmd, subprocess.Popen(cmd, shell=True)) for cmd in commands[start : start + n_processes]]
+        exit_codes = [(cmd, process.wait()) for cmd, process in batch]
+        failed += [(cmd, code) for cmd, code in exit_codes if code != 0]
+    if failed:
+        listing = "\n".join(f"  exit {code}: {cmd}" for cmd, code in failed)
+        msg = f"{len(failed)} of {len(commands)} plotting commands failed:\n{listing}"
+        raise RuntimeError(msg)
 
 
 def download_server(facilities: list[str], runs: dict, buffer_size: int = 5) -> None:  # noqa: C901
@@ -258,7 +309,7 @@ def download_server(facilities: list[str], runs: dict, buffer_size: int = 5) -> 
                 n_parquet_local = len([h for h in final_state_hadron_dir.iterdir() if h.suffix == ".parquet"])
 
                 script = stat_xsede_2021_dir / "scripts/js_stat_xsede_steer/count_files_on_OSN.py"
-                cmd = f"python3 {script!s} -s {facility}/{run}/ -f final_state_hadrons"
+                cmd = f"{PYTHON_BIN} {script!s} -s {facility}/{run}/ -f final_state_hadrons"
                 proc = subprocess.run(cmd, check=False, shell=True, stdout=subprocess.PIPE)
                 output = proc.stdout
                 n_parquet_expected = int(output.split()[-1])
@@ -297,14 +348,24 @@ def download_server(facilities: list[str], runs: dict, buffer_size: int = 5) -> 
                 final_state_hadron_dir.mkdir(exist_ok=True, parents=True)
                 print(f"[Downloader] Downloading run {run_number} ...")  # noqa: T201
                 download_script = stat_xsede_2021_dir / "scripts/js_stat_xsede_steer/download_from_OSN.py"
-                cmd = f"python3 {download_script!s} -s {facility}/{run}/ -d {final_state_hadrons_download_location!s} -f final_state_hadrons -c {download_threads}"
+                cmd = f"{PYTHON_BIN} {download_script!s} -s {facility}/{run}/ -d {final_state_hadrons_download_location!s} -f final_state_hadrons -c {download_threads}"
                 subprocess.run(cmd, check=True, shell=True)
                 # create a file DONE in the directory to signal that the download is finished
                 (final_state_hadron_dir / "DONE").touch()
                 print()  # noqa: T201
 
 
-def main():  # noqa: C901
+def main(strict: bool = False) -> None:  # noqa: C901
+    """Run the enabled stages in pipeline order.
+
+    Args:
+        strict: Treat missing inputs as errors instead of skipping them: a run without per-task
+            histograms to merge, an AA design point without a pp reference, an export without
+            prediction tables. Set when the stages are selected explicitly on the command line.
+    """
+    _resolve_paths()
+    # Set by the run-info step (1); None when that step is not run.
+    runs = None
     # -----------------------------------------------------------------
     # (1) Download info for all runs from OSN, and create a dictionary with all info needed to download and aggregate histograms
     # -----------------------------------------------------------------
@@ -348,7 +409,6 @@ def main():  # noqa: C901
                 random.shuffle(runs[facility])
 
             run_dictionary[facility] = defaultdict(dict)
-            process_list = []
 
             # make a list of tuples that contain source and target
             runinfo_pairs = []
@@ -365,7 +425,7 @@ def main():  # noqa: C901
                         if force_download:
                             logger.info("Force download enabled -- re-download all runinfo files...")
                         download_script = stat_xsede_2021_dir / "scripts/js_stat_xsede_steer/download_from_OSN.py"
-                        cmd = f"python3 {download_script!s} -s {facility}/{run}/ -d {run_info_download_location} -f {run}_info.yaml"
+                        cmd = f"{PYTHON_BIN} {download_script!s} -s {facility}/{run}/ -d {run_info_download_location} -f {run}_info.yaml"
 
                         if not stat_xsede_available:
                             msg = "Trying to run with imported stat-xsede, but it's not available for import!"
@@ -516,9 +576,9 @@ def main():  # noqa: C901
                     n_histograms_local = len([h for h in histogram_dir.iterdir() if h.suffix == ".root"])
 
                     script = stat_xsede_2021_dir / "scripts/js_stat_xsede_steer/count_files_on_OSN.py"
-                    cmd = f"python3 {script!s} -s {facility}/{run}/version{analysis_version}/ -f histograms"
+                    cmd = f"{PYTHON_BIN} {script!s} -s {facility}/{run}/version{analysis_version}/ -f histograms"
                     if analysis_version == -1:
-                        cmd = f"python3 {script!s} -s {facility}/{run}/ -f histograms -x version"
+                        cmd = f"{PYTHON_BIN} {script!s} -s {facility}/{run}/ -f histograms -x version"
                     proc = subprocess.Popen(cmd, shell=True, stdout=subprocess.PIPE)
                     output = proc.stdout.read()
                     n_histograms_expected = int(output.split()[-1])
@@ -537,9 +597,9 @@ def main():  # noqa: C901
                         )
 
                     download_script = stat_xsede_2021_dir / "scripts/js_stat_xsede_steer/download_from_OSN.py"
-                    cmd = f"python3 {download_script!s} -s {facility}/{run}/version{analysis_version}/ -d {histogram_download_location} -f histograms"
+                    cmd = f"{PYTHON_BIN} {download_script!s} -s {facility}/{run}/version{analysis_version}/ -d {histogram_download_location} -f histograms"
                     if analysis_version == -1:
-                        cmd = f"python3 {download_script!s} -s {facility}/{run}/ -d {histogram_download_location} -f histograms -x version"
+                        cmd = f"{PYTHON_BIN} {download_script!s} -s {facility}/{run}/ -d {histogram_download_location} -f histograms -x version"
                     subprocess.run(cmd, check=True, shell=True)
 
         logger.info("Done!")
@@ -616,7 +676,7 @@ def main():  # noqa: C901
                     len(list(final_state_hadron_dir.iterdir())) > 1
                 ):  # bigger than 1 because of DONE file that might be there
                     arg_list = [
-                        "python3",
+                        sys.executable,
                         f"{stat_xsede_2021_dir!s}/scripts/js_stat_xsede_steer/submit.py",
                         "analysis",
                         f"--run_number={run_number}",
@@ -674,7 +734,13 @@ def main():  # noqa: C901
                         if analysis_final_state_hadrons
                         else outputdir / "histograms"
                     )
-                    ROOT_filenames = input_dir.iterdir()
+                    ROOT_filenames = sorted(input_dir.iterdir()) if input_dir.is_dir() else []
+                    if not any(f.suffix == ".root" for f in ROOT_filenames):
+                        msg = f"No histograms to merge for {facility}/{run} in {input_dir}"
+                        if strict:
+                            raise FileNotFoundError(msg)
+                        logger.warning(msg)
+                        continue
                     file_list = outputdir / "files_to_merge.txt"
                     with file_list.open("w") as f:
                         for filename in ROOT_filenames:
@@ -801,6 +867,7 @@ def main():  # noqa: C901
 
         # Merge each list of histograms together, and write into a new directory structure
         outputdir_base = local_base_output_dir / "histograms_aggregated"
+        outputdir_base.mkdir(exist_ok=True, parents=True)
         for design_point_tuple in design_point_dictionary:  # noqa: PLC0206
             logger.info(f"{design_point_tuple=}\n")
             sqrts, system, parametrization_type, design_point_index = design_point_tuple
@@ -823,7 +890,11 @@ def main():  # noqa: C901
         outfile = outputdir_base / "design_point_info.pkl"
         with outfile.open("wb") as f:
             pickle.dump(design_point_dictionary, f)
-    elif not (local_base_output_dir / "histograms_aggregated" / "design_point_info.pkl").exists():
+    elif (
+        runs is not None
+        and (plot_and_save_histograms or write_tables)
+        and not (local_base_output_dir / "histograms_aggregated" / "design_point_info.pkl").exists()
+    ):
         # If we don't have the design_point_info, we need to try to reproduce it as best as we can
         # We'll base it on the run_info file (assumes that we have histograms for each run, so this is less than ideal)
         # TODO(RJE): It would be best if this could be consolidated. However, this was useful for testing in 2026 March.
@@ -860,7 +931,7 @@ def main():  # noqa: C901
         # Determine the name of the aggregated histogram
         outputdir_base = local_base_output_dir / "histograms_aggregated"
         for design_point_tuple in design_point_dictionary:
-            logger.info("{design_point_tuple=}\n")
+            logger.info(f"{design_point_tuple=}\n")
             sqrts, system, parametrization_type, design_point_index = design_point_tuple
 
             if parametrization_type:
@@ -873,6 +944,7 @@ def main():  # noqa: C901
             design_point_dictionary[design_point_tuple]["histogram_aggregated"] = outputdir / fname
 
         # Write design_point_dictionary to file
+        outputdir_base.mkdir(exist_ok=True, parents=True)
         outfile = outputdir_base / "design_point_info.pkl"
         with outfile.open("wb") as f:
             pickle.dump(design_point_dictionary, f)
@@ -895,7 +967,7 @@ def main():  # noqa: C901
             if system == "pp":
                 outputdir = local_base_output_dir / f"plot/{sqrts}_{system}"
                 inputfile = outputdir_base / f"{sqrts}_{system}/histograms.root"
-                cmd = f"python3 {jetscape_analysis_dir!s}/plot/plot_results_STAT.py"
+                cmd = f"{PYTHON_BIN} {jetscape_analysis_dir!s}/plot/plot_results_STAT.py"
                 cmd += f" -c {jetscape_analysis_dir!s}/config/STAT_{sqrts}.yaml"
                 cmd += f" -i {inputfile!s}"
                 cmd += f" -o {outputdir!s}"
@@ -903,7 +975,7 @@ def main():  # noqa: C901
                 subprocess.run(cmd, check=True, shell=True)
 
         # Then plot AA, using appropriate pp reference, and construct AA/pp ratios
-        process_list = []
+        aa_commands = []
         for design_point_tuple in design_point_dictionary:
             sqrts, system, parametrization_type, design_point_index = design_point_tuple
             if system in ["AuAu", "PbPb"]:
@@ -917,22 +989,20 @@ def main():  # noqa: C901
                 )
                 pp_reference_filename = local_base_output_dir / f"plot/{sqrts}_pp/final_results.root"
                 if pp_reference_filename.exists():
-                    cmd = f"python3 {jetscape_analysis_dir!s}/plot/plot_results_STAT.py"
+                    cmd = f"{PYTHON_BIN} {jetscape_analysis_dir!s}/plot/plot_results_STAT.py"
                     cmd += f" -c {jetscape_analysis_dir!s}/config/STAT_{sqrts}.yaml"
                     cmd += f" -i {inputfile!s}"
                     cmd += f" -r {pp_reference_filename!s}"
                     cmd += f" -o {outputdir!s}"
                     cmd += f" -m {model_name}"
 
-                    # Execute in parallel
-                    # Simple & quick implementation: once max_processes have been launched, wait for them to finish before continuing
-                    # NOTE: Needs to be Popen so it's not blocking
-                    process = subprocess.Popen(cmd, shell=True)
-                    process_list.append(process)
-                    if len(process_list) > n_cores - 1:
-                        for sub_proc in process_list:
-                            sub_proc.wait()
-                        process_list = []
+                    aa_commands.append(cmd)
+                elif strict:
+                    msg = f"Missing pp reference for {sqrts} GeV: {pp_reference_filename}"
+                    raise FileNotFoundError(msg)
+                else:
+                    logger.warning(f"No pp reference for {sqrts} GeV, so not plotting {design_point_tuple}")
+        _run_plot_commands(aa_commands, n_plot_processes or n_cores)
 
     # -----------------------------------------------------------------
     # Convert histograms to data tables and save
@@ -1107,6 +1177,10 @@ def main():  # noqa: C901
                             np.savetxt(filename, data, header=header)
 
                 logger.info(f"Done writing prediction tables for {label}.\n")
+
+        if strict and not any(prediction_table_dir.glob("Prediction__*.dat")):
+            msg = f"No prediction tables were written to {prediction_table_dir}"
+            raise RuntimeError(msg)
 
         # Write out the Design.dat files
         logger.info("Writing design point tables...")
@@ -1517,9 +1591,87 @@ The following design points had fewer than {rerun_threshold}x the target statist
 # -------------------------------------------------------------------------------------------
 # -------------------------------------------------------------------------------------------
 # -------------------------------------------------------------------------------------------
+def configure_stages(argv: list[str]) -> None:
+    """Configure a run from explicit inputs instead of editing the settings above.
+
+    Selects the stages and the locations; every other setting keeps its value above. The run order
+    is not shuffled, so the same inputs give the same merge order.
+    """
+    import argparse  # noqa: PLC0415
+
+    global analysis_name, facilities, n_cores, n_plot_processes, model_name, randomize_run_order  # noqa: PLW0603
+    global stat_xsede_2021_dir, jetscape_analysis_dir, local_base_output_dir  # noqa: PLW0603
+    global download_runinfo, download_histograms, list_paths_for_selected_design_points, merge_histograms  # noqa: PLW0603
+    global aggregate_histograms, plot_and_save_histograms, write_tables, plot_global_QA  # noqa: PLW0603
+    global download_final_state_hadrons, analysis_final_state_hadrons  # noqa: PLW0603
+
+    parser = argparse.ArgumentParser(description="Run selected final-analysis stages in pipeline order")
+    parser.add_argument(
+        "--stages", nargs="+", required=True, choices=("download", "merge", "aggregate", "plot", "export")
+    )
+    parser.add_argument("--output-dir", required=True)
+    parser.add_argument(
+        "--stat-xsede-dir", required=True, help="STAT-XSEDE checkout or staged docs/DataManagement index"
+    )
+    parser.add_argument("--analysis-name", required=True, help="Run-list directory under DataManagement")
+    parser.add_argument("--facilities", nargs="+", required=True, help="Facility directories within the run list")
+    parser.add_argument("--hadd-cores", type=int, default=1)
+    parser.add_argument("--plot-processes", type=int, default=1, help="AA plotting processes run at once")
+    parser.add_argument("--model-name", default=model_name)
+    args = parser.parse_args(argv)
+
+    selected = set(args.stages)
+    if len(selected) != len(args.stages):
+        parser.error("Stages must not be repeated")
+    if args.hadd_cores < 1 or args.plot_processes < 1:
+        parser.error("--hadd-cores and --plot-processes must be positive")
+    allocated = os.environ.get("SLURM_CPUS_PER_TASK")
+    if allocated and allocated.isdecimal() and max(args.hadd_cores, args.plot_processes) > int(allocated):
+        parser.error("--hadd-cores or --plot-processes exceeds SLURM_CPUS_PER_TASK")
+    for name in [args.analysis_name, *args.facilities]:
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", name):
+            parser.error(f"Invalid analysis or facility name: {name}")
+    if len(set(args.facilities)) != len(args.facilities):
+        parser.error("Facilities must not be repeated")
+
+    stat_dir = Path(args.stat_xsede_dir).expanduser().resolve()
+    output_dir = Path(args.output_dir).expanduser().resolve()
+    analysis_dir = Path(__file__).resolve().parents[1]
+    # Some commands are still passed through a shell.
+    for directory in (stat_dir, output_dir, analysis_dir):
+        if not re.fullmatch(r"[A-Za-z0-9_./-]+", str(directory)):
+            parser.error(f"Use paths without spaces or shell characters: {directory}")
+    if selected & {"download", "merge", "aggregate"}:
+        for facility in args.facilities:
+            run_list = stat_dir / "docs" / "DataManagement" / args.analysis_name / facility / "runs.yaml"
+            if not run_list.is_file():
+                parser.error(f"Missing run list: {run_list}")
+
+    stat_xsede_2021_dir = stat_dir
+    jetscape_analysis_dir = analysis_dir
+    local_base_output_dir = output_dir
+    analysis_name = args.analysis_name
+    facilities = list(args.facilities)
+    n_cores = args.hadd_cores
+    n_plot_processes = args.plot_processes
+    model_name = args.model_name
+    randomize_run_order = False
+    download_runinfo = download_histograms = "download" in selected
+    merge_histograms = "merge" in selected
+    aggregate_histograms = "aggregate" in selected
+    plot_and_save_histograms = "plot" in selected
+    write_tables = "export" in selected
+    list_paths_for_selected_design_points = plot_global_QA = False
+    download_final_state_hadrons = analysis_final_state_hadrons = False
+
+
 if __name__ == "__main__":
     from jetscape_analysis.base import helpers
 
     helpers.setup_logging()
 
-    main()
+    # With arguments, the stages are selected explicitly; without, the settings above apply.
+    explicit_stages = len(sys.argv) > 1
+    if explicit_stages:
+        configure_stages(sys.argv[1:])
+    main(strict=explicit_stages)
