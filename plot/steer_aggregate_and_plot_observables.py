@@ -247,21 +247,26 @@ def parse_table_key(key: str, observables: dict[str, list[str]]) -> tuple[str, s
     return None
 
 
-def _run_plot_commands(commands: list[str], n_processes: int) -> None:
-    """Run the plotting commands, at most n_processes at once, and fail if any of them fails."""
-    if n_processes <= 1:
-        for cmd in commands:
-            subprocess.run(cmd, check=True, shell=True)
-        return
+def _run_plot_commands(commands: list[str], n_processes: int, strict: bool = False) -> list[tuple[str, int]]:
+    """Run every plotting command, at most n_processes at once, and collect the failures.
+
+    All commands run, also after a failure, in the serial and in the parallel case. In strict mode any failure
+    raises at the end, listing all of them; otherwise the failures are logged and returned, so that the export
+    stage still writes the tables of the design points whose plots succeeded.
+    """
     failed = []
-    for start in range(0, len(commands), n_processes):
-        batch = [(cmd, subprocess.Popen(cmd, shell=True)) for cmd in commands[start : start + n_processes]]
+    batch_size = max(n_processes, 1)
+    for start in range(0, len(commands), batch_size):
+        batch = [(cmd, subprocess.Popen(cmd, shell=True)) for cmd in commands[start : start + batch_size]]
         exit_codes = [(cmd, process.wait()) for cmd, process in batch]
         failed += [(cmd, code) for cmd, code in exit_codes if code != 0]
     if failed:
         listing = "\n".join(f"  exit {code}: {cmd}" for cmd, code in failed)
         msg = f"{len(failed)} of {len(commands)} plotting commands failed:\n{listing}"
-        raise RuntimeError(msg)
+        if strict:
+            raise RuntimeError(msg)
+        logger.warning(msg)
+    return failed
 
 
 def download_server(facilities: list[str], runs: dict, buffer_size: int = 5) -> None:  # noqa: C901
@@ -728,31 +733,36 @@ def main(strict: bool = False) -> None:  # noqa: C901
                 logger.info(f"Processing run {run_counter} out of {len(runs[facility])} at facility {facility}...")
                 outputdir = local_base_output_dir / f"histograms_per_run/{facility}/{run}"
 
-                if outputdir.exists():
-                    input_dir = (
-                        (reananalysis_output_location_base / f"{facility}/{run}/histograms")
-                        if analysis_final_state_hadrons
-                        else outputdir / "histograms"
-                    )
-                    ROOT_filenames = sorted(input_dir.iterdir()) if input_dir.is_dir() else []
-                    if not any(f.suffix == ".root" for f in ROOT_filenames):
-                        msg = f"No histograms to merge for {facility}/{run} in {input_dir}"
-                        if strict:
-                            raise FileNotFoundError(msg)
-                        logger.warning(msg)
-                        continue
-                    file_list = outputdir / "files_to_merge.txt"
-                    with file_list.open("w") as f:
-                        for filename in ROOT_filenames:
-                            f.write(f"{filename!s}\n")
+                if not outputdir.exists():
+                    msg = f"No output directory for {facility}/{run}: {outputdir}"
+                    if strict:
+                        raise FileNotFoundError(msg)
+                    logger.warning(msg)
+                    continue
+                input_dir = (
+                    (reananalysis_output_location_base / f"{facility}/{run}/histograms")
+                    if analysis_final_state_hadrons
+                    else outputdir / "histograms"
+                )
+                ROOT_filenames = sorted(input_dir.iterdir()) if input_dir.is_dir() else []
+                if not any(f.suffix == ".root" for f in ROOT_filenames):
+                    msg = f"No histograms to merge for {facility}/{run} in {input_dir}"
+                    if strict:
+                        raise FileNotFoundError(msg)
+                    logger.warning(msg)
+                    continue
+                file_list = outputdir / "files_to_merge.txt"
+                with file_list.open("w") as f:
+                    for filename in ROOT_filenames:
+                        f.write(f"{filename!s}\n")
 
-                    system = run_dictionary[facility][run]["system"]
-                    sqrts = run_dictionary[facility][run]["sqrt_s"]
-                    fname = f"histograms_{system}_{run}_{sqrts}.root"
+                system = run_dictionary[facility][run]["system"]
+                sqrts = run_dictionary[facility][run]["sqrt_s"]
+                fname = f"histograms_{system}_{run}_{sqrts}.root"
 
-                    cmd = f"hadd -j {n_cores} -f {outputdir / fname!s} @{file_list}"
-                    subprocess.run(cmd, check=True, shell=True)
-                    file_list.unlink()
+                cmd = f"hadd -j {n_cores} -f {outputdir / fname!s} @{file_list}"
+                subprocess.run(cmd, check=True, shell=True)
+                file_list.unlink()
 
     # -----------------------------------------------------------------
     # List histogram paths for selected design points.
@@ -1002,7 +1012,7 @@ def main(strict: bool = False) -> None:  # noqa: C901
                     raise FileNotFoundError(msg)
                 else:
                     logger.warning(f"No pp reference for {sqrts} GeV, so not plotting {design_point_tuple}")
-        _run_plot_commands(aa_commands, n_plot_processes or n_cores)
+        _run_plot_commands(aa_commands, n_plot_processes or n_cores, strict=strict)
 
     # -----------------------------------------------------------------
     # Convert histograms to data tables and save

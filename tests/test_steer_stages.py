@@ -7,8 +7,10 @@ the files they would write are created by the stand-in.
 from __future__ import annotations
 
 import importlib.util
+import logging
 import pickle
 import shlex
+import shutil
 import sys
 import types
 from pathlib import Path
@@ -246,11 +248,19 @@ def test_module_settings_assigned_after_import_are_used(steer, workspace):
     assert not (workspace.out / "histograms_aggregated" / "design_point_info.pkl").exists()
 
 
-def test_run_plot_commands_reports_every_failure(steer):
+@pytest.mark.parametrize("n_processes", [1, 2])
+def test_run_plot_commands_runs_everything_and_reports_every_failure(steer, tmp_path, n_processes):
     steer.subprocess = __import__("subprocess")
-    steer._run_plot_commands(["true", "true"], 2)
+    assert steer._run_plot_commands(["true", "true"], n_processes, strict=True) == []
+    marker = tmp_path / "ran"
+    commands = ["false", f"touch {marker}", "exit 3"]
     with pytest.raises(RuntimeError, match="2 of 3 plotting commands failed"):
-        steer._run_plot_commands(["false", "true", "exit 3"], 2)
+        steer._run_plot_commands(commands, n_processes, strict=True)
+    assert marker.exists(), "the commands after a failure must still run"
+    marker.unlink()
+    failed = steer._run_plot_commands(commands, n_processes)
+    assert [code for _cmd, code in failed] == [1, 3]
+    assert marker.exists()
 
 
 def test_a_run_without_histograms_is_an_error_when_strict(steer, workspace):
@@ -271,3 +281,59 @@ def test_a_run_without_histograms_is_skipped_otherwise(steer, workspace):
     steer.main()
     merged = [Path(c[c.index("-f") + 1]).name for c in recorder.commands]
     assert merged == ["histograms_PbPb_Run0001_5020.root", "histograms_pp_Run0003_5020.root"]
+
+
+def test_an_absent_run_directory_is_an_error_when_strict(steer, workspace):
+    steer.subprocess = Recorder()
+    shutil.rmtree(workspace.out / "histograms_per_run" / "osc" / "Run0002")
+    _stages(steer, workspace, "merge")
+    with pytest.raises(FileNotFoundError, match="No output directory for osc/Run0002"):
+        steer.main(strict=True)
+
+
+def test_an_absent_run_directory_is_skipped_with_a_warning_otherwise(steer, workspace, caplog):
+    recorder = Recorder()
+    steer.subprocess = recorder
+    shutil.rmtree(workspace.out / "histograms_per_run" / "osc" / "Run0002")
+    _stages(steer, workspace, "merge")
+    with caplog.at_level(logging.WARNING):
+        steer.main()
+    merged = [Path(c[c.index("-f") + 1]).name for c in recorder.commands]
+    assert merged == ["histograms_PbPb_Run0001_5020.root", "histograms_pp_Run0003_5020.root"]
+    assert "No output directory for osc/Run0002" in caplog.text
+
+
+def _two_design_points(steer, workspace, recorder):
+    """Merge and aggregate with Run0002 moved to design point 4, so the AA plot stage has two commands."""
+    info = workspace.out / "run_info" / "osc" / "Run0002" / "Run0002_info.yaml"
+    run = yaml.safe_load(info.read_text())
+    run["parametrization"]["design_point_index"] = 4
+    info.write_text(yaml.safe_dump(run))
+    steer.subprocess = recorder
+    _stages(steer, workspace, "merge", "aggregate")
+    steer.main(strict=True)
+
+
+def test_a_failed_aa_plot_is_logged_and_the_export_still_runs_otherwise(steer, workspace, caplog):
+    failing = workspace.out / "plot" / "5020_PbPb_exponential" / "4"
+    recorder = Recorder(fail=(str(failing),))
+    _two_design_points(steer, workspace, recorder)
+    recorder.commands.clear()
+    _stages(steer, workspace, "plot", "export")
+    with caplog.at_level(logging.WARNING):
+        steer.main()
+    outputs = [c[c.index("-o") + 1] for c in recorder.commands if "-r" in c]
+    assert sorted(Path(o).name for o in outputs) == ["3", "4"], "both design points are plotted"
+    assert "1 of 2 plotting commands failed" in caplog.text
+    assert str(failing) in caplog.text
+    assert (workspace.out / "tables" / "Prediction").is_dir(), "the export stage ran after the failed plot"
+
+
+def test_a_failed_aa_plot_stops_before_the_export_when_strict(steer, workspace):
+    failing = workspace.out / "plot" / "5020_PbPb_exponential" / "4"
+    recorder = Recorder(fail=(str(failing),))
+    _two_design_points(steer, workspace, recorder)
+    _stages(steer, workspace, "plot", "export")
+    with pytest.raises(RuntimeError, match="1 of 2 plotting commands failed"):
+        steer.main(strict=True)
+    assert not (workspace.out / "tables").exists()
