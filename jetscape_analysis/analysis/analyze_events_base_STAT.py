@@ -25,7 +25,6 @@ import numpy.typing as npt
 import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
-import scipy.special
 import yaml
 from numba import jit
 
@@ -550,6 +549,9 @@ class AnalyzeJetscapeEvents_BaseSTAT(common_base.CommonBase):
 
         # TODO(FJ): Implement this after asking Peter
         """
+        # Imported here: scipy is not in every analysis image, and nothing else in the STAT path needs it.
+        import scipy.special  # noqa: PLC0415
+
         # create a 2D matrix from 6 to 30 GeV/c in bine of 1 GeV
         Et_part_bins = np.arange(6, 30, 1)
         Et_det_bins = np.arange(9, 20, 1)
