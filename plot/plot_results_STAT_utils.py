@@ -86,6 +86,50 @@ def available_hepdata_files_in_block(block: dict[str, Any]) -> list[str]:
 
 
 ################################################################
+def _same_range(a, b):
+    """Compare two "low_high" range labels numerically ("60_80" equals "60.0_80.0")."""
+    try:
+        return [float(x) for x in str(a).split("_")] == [float(x) for x in str(b).split("_")]
+    except ValueError:
+        return str(a) == str(b)
+
+
+def _is_blank_value(value):
+    """A HEPData dependent value that holds no measurement ('-' or empty)."""
+    return value is None or (isinstance(value, str) and value.strip() in ("", "-"))
+
+
+def _dependent_values(hd, entry):
+    """The dependent-variable values the matched entry selects (1-based `index`), or None."""
+    try:
+        index = int((entry or {}).get("index", 1))
+        return hd["dependent_variables"][index - 1]["values"]
+    except (KeyError, IndexError, TypeError, ValueError):
+        return None
+
+
+def _drop_blank_rows(ind_values, dep_values):
+    """Drop the rows that hold no measurement, as a fallback for an unusable axis.
+
+    Some HEPData tables interleave value-less rows on a coarser binning with the measured fine bins, so the bin
+    edges overlap. E.g. ALICE pi+- R_AA at 2.76 TeV (ins1377750, Tables 7-10) adds blank 6-7, 8-10, 10-12, 12-15
+    and 15-20 GeV rows. Without them the measured rows form a clean binning (equal to the spectra Table 1). Returns
+    (ind_values, dep_values) without those rows, or None if there is nothing to drop or the rows don't pair up.
+    """
+    if not ind_values or not dep_values or len(ind_values) != len(dep_values):
+        return None
+    keep = [i for i, dv in enumerate(dep_values) if not _is_blank_value((dv or {}).get("value"))]
+    if not keep or len(keep) == len(dep_values):
+        return None
+    logger.info(f"\tDropping {len(dep_values) - len(keep)} HEPData rows without a value to recover the binning")
+    return [ind_values[i] for i in keep], [dep_values[i] for i in keep]
+
+
+def _center_only(values) -> bool:
+    """True for HEPData independent values given as single numbers, without low/high edges."""
+    return bool(values) and all(isinstance(v, dict) and "value" in v and "low" not in v for v in values)
+
+
 class PlotUtils(common_base.CommonBase):
     # ---------------------------------------------------------------
     # Constructor
@@ -240,6 +284,42 @@ class PlotUtils(common_base.CommonBase):
         return None
 
     # ---------------------------------------------------------------
+    # Axis of the data graph. A table that gives one pT per point (no edges), with
+    # edges set in the config `bins`: each point goes to the configured bin that
+    # contains it, as in the histogram. The point is the mean pT of its bin, not the
+    # centre, so midpoint edges would be wrong (e.g. CMS tables that give the mean pT of each bin).
+    # ---------------------------------------------------------------
+    def _data_axis(self, ind_values, block, observable):
+        if block.get("bins") is not None and _center_only(ind_values):
+            return self._axis_from_config_bins(ind_values, block["bins"], observable)
+        return self._axis_from_independent_values(ind_values)
+
+    # ---------------------------------------------------------------
+    # Place center-only HEPData points in configured bins.
+    # Returns (edges, centers, exl, exh) aligned with `values`: each point gets the
+    # center and half-widths of the configured bin that contains it, or NaN if it is
+    # outside the configured range. None if two points fall in one bin.
+    # ---------------------------------------------------------------
+    @staticmethod
+    def _axis_from_config_bins(values, bins, observable=""):
+        edges = np.asarray(bins, dtype=np.float64)
+        raw = np.array([float(v["value"]) for v in values], dtype=np.float64)
+        index = np.searchsorted(edges, raw, side="right") - 1
+        inside = (index >= 0) & (index < edges.size - 1)
+        used = index[inside]
+        if used.size != np.unique(used).size:
+            logger.warning(f"\t{observable}: two data points fall in one configured bin; check `bins`")
+            return None
+        centers = np.full(raw.size, np.nan)
+        exl = np.full(raw.size, np.nan)
+        exh = np.full(raw.size, np.nan)
+        mid = 0.5 * (edges[1:] + edges[:-1])
+        centers[inside] = mid[used]
+        exl[inside] = mid[used] - edges[used]
+        exh[inside] = edges[used + 1] - mid[used]
+        return edges, centers, exl, exh
+
+    # ---------------------------------------------------------------
     # Resolve the HEPData YAML table for a new-schema `data:` block.
     #
     # Raymond's migration replaced the old top-level `hepdata:` ROOT-file lookup
@@ -326,6 +406,15 @@ class PlotUtils(common_base.CommonBase):
             if i + 1 < len(pt_edges):
                 desired["jet_pt"] = f"{pt_edges[i]}_{pt_edges[i + 1]}"
 
+        # Some data blocks name the jet-pT bin `pt` instead of `jet_pt` (2.76 TeV mass_alice: one
+        # PbPb table per jet-pT bin, keyed { pt: 60.0_80.0 }). An unknown key imposes no condition,
+        # so every jet-pT bin would match the first table. Treat `pt` as the jet-pT bin only where
+        # it varies across the tables; a single `pt` value (e.g. a hadron or jet spectrum's overall
+        # range) cannot select a table and is left alone.
+        pt_values = {str(e.get("parameters", {})["pt"]) for e in expanded if "pt" in e.get("parameters", {})}
+        if "jet_pt" in desired and len(pt_values) > 1:
+            desired["pt"] = desired["jet_pt"]
+
         # Sub-observable parameters (jet_grooming_settings, jet_axis, ...) the caller has already
         # encoded in the data-block convention (GroomingSettingsSpec/JetAxisDifferenceSpec encoding,
         # which carries the "SD_"/"DyG_" prefix -- distinct from the analyzer's storage encoding).
@@ -341,6 +430,10 @@ class PlotUtils(common_base.CommonBase):
             # condition on it.
             for k, v in entry_params.items():
                 if k in desired:
+                    if k == "pt":
+                        if not _same_range(v, desired[k]):
+                            return False
+                        continue
                     a = f"{float(v):g}" if k == "jet_R" else str(v)
                     if a != desired[k]:
                         return False
@@ -398,7 +491,13 @@ class PlotUtils(common_base.CommonBase):
 
         # Bin edges come from the first independent variable.
         indep = (hd or {}).get("independent_variables") or []
-        axis = self._axis_from_independent_values(indep[0].get("values") if indep else None)
+        ind_values = indep[0].get("values") if indep else None
+        axis = self._axis_from_independent_values(ind_values)
+        if axis is None:
+            dep_values = _dependent_values(hd, _entry)
+            kept = _drop_blank_rows(ind_values, dep_values)
+            if kept is not None:
+                axis = self._axis_from_independent_values(kept[0])
         if axis is None:
             logger.warning(f"\t{observable}: cannot determine bin edges from independent variable")
             return np.array([])
@@ -549,8 +648,21 @@ class PlotUtils(common_base.CommonBase):
             else:
                 y_err = np.zeros(n)
 
+        # Optional asymmetric systematics (y_sys_low / y_sys_high, magnitudes), added to the
+        # statistical y_err in quadrature -- the same combination tgraph_from_data_block makes.
+        def _sys(name):
+            if name not in data[key]:
+                return np.zeros(n)
+            values = data[key][name]
+            if isinstance(values[0], list):
+                values = values[centrality_index]
+            return np.abs(np.array(values, dtype=float))
+
+        y_err_low = np.sqrt(y_err**2 + _sys("y_sys_low") ** 2)
+        y_err_high = np.sqrt(y_err**2 + _sys("y_sys_high") ** 2)
+
         # Construct TGraph
-        g = ROOT.TGraphAsymmErrors(n, x, y, np.zeros(n), np.zeros(n), y_err, y_err)
+        g = ROOT.TGraphAsymmErrors(n, x, y, np.zeros(n), np.zeros(n), y_err_low, y_err_high)
 
         return g  # noqa: RET504
 
@@ -598,7 +710,12 @@ class PlotUtils(common_base.CommonBase):
         except (KeyError, IndexError, TypeError):
             logger.warning(f"\tdependent_variables[{index - 1}] not found for {observable}")
             return None
-        axis = self._axis_from_independent_values(ind_values)
+        axis = self._data_axis(ind_values, block, observable)
+        if axis is None:
+            kept = _drop_blank_rows(ind_values, dep_values)
+            if kept is not None:
+                ind_values, dep_values = kept
+                axis = self._data_axis(ind_values, block, observable)
         if axis is None or not dep_values:
             logger.warning(f"\tEmpty/unusable values for {observable}")
             return None
@@ -612,6 +729,8 @@ class PlotUtils(common_base.CommonBase):
         for i, dv in enumerate(dep_values):
             if i >= len(centers):
                 break
+            if np.isnan(centers[i]):  # outside the configured bins
+                continue
             val = dv.get("value")
             if val is None or (isinstance(val, str) and val.strip() in ("", "-")):
                 continue
@@ -625,9 +744,10 @@ class PlotUtils(common_base.CommonBase):
                 var_lo += elo * elo
                 var_hi += ehi * ehi
             for frac in additional_syst.values():
-                a = abs(yv) * float(frac)
-                var_lo += a * a
-                var_hi += a * a
+                # A scalar is symmetric; a pair is [low, high] (build_tables._additional_fractions)
+                frac_lo, frac_hi = (frac, frac) if np.isscalar(frac) else frac
+                var_lo += (abs(yv) * float(frac_lo)) ** 2
+                var_hi += (abs(yv) * float(frac_hi)) ** 2
             x.append(float(centers[i]))
             exl.append(float(exls[i]))
             exh.append(float(exhs[i]))
