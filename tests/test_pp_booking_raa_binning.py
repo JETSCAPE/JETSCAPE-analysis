@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
-from types import SimpleNamespace
+from types import MethodType, SimpleNamespace
 from unittest import mock
 
 import numpy as np
@@ -77,4 +77,50 @@ def test_phenix_pi0_is_raa_with_15_bins(modules, monkeypatch):
 
 def test_pp_not_booked_when_compared_as_a_spectrum(modules, monkeypatch):
     _block, booked, _utils = _book(modules, monkeypatch, 200, "pt_pi0_phenix", is_AA=False, skip_AA_ratio=True)
+    assert booked == []
+
+
+def _book_chjet(modules, monkeypatch, sqrts, observable, is_AA, **override):
+    histogram_module, utils_module = modules
+    monkeypatch.chdir(REPO)
+    observable_type = "hadron_trigger_chjet"
+    block = yaml.safe_load((REPO / f"config/STAT_{sqrts}.yaml").read_text())[observable_type][observable] | override
+    booked = []
+    stub = SimpleNamespace(
+        config={observable_type: {observable: block}},
+        is_AA=is_AA,
+        sqrts=sqrts,
+        observable_centrality_list=[],
+        plot_utils=utils_module.PlotUtils(),
+        histogram_observable=lambda **kw: booked.append(kw),
+    )
+    stub._pp_bins_on_ratio_if_unmeasured = MethodType(
+        histogram_module.HistogramResults._pp_bins_on_ratio_if_unmeasured, stub
+    )
+    histogram_module.HistogramResults.histogram_hadron_trigger_chjet_observables(stub, observable_type=observable_type)
+    return block, booked, stub.plot_utils
+
+
+@needs_hepdata
+def test_pp_books_alice_iaa_on_the_ratio_binning(modules, monkeypatch):
+    """2.76 TeV ALICE I_AA is compared as AA/pp but has no pp table: pp books it on the I_AA binning, every R."""
+    block, booked, utils = _book_chjet(modules, monkeypatch, 2760, "IAA_pt_alice", is_AA=False)
+    assert block["skip_AA_ratio"] is False
+    by_name = {b["column_name"]: b["bins"] for b in booked}
+    # Low and high trigger per R, plus the trigger count that normalizes them
+    assert len(by_name) == 2 * len(block["jet"]["R"]) + 1
+    assert "hadron_trigger_chjet_IAA_pt_alice_trigger_pt" in by_name
+    c = block["centrality"][0]
+    args = (block, 2760, "hadron_trigger_chjet", "IAA_pt_alice", c, 0)
+    for jet_R in block["jet"]["R"]:
+        assert not utils.bins_from_config(*args, f"_R{jet_R}", is_AA=False).any()
+        expected = utils.bins_from_config(*args, f"_R{jet_R}", is_AA=True)
+        assert expected.any()
+        for trigger in ("lowTrigger", "highTrigger"):
+            np.testing.assert_array_equal(by_name[f"hadron_trigger_chjet_IAA_pt_alice_R{jet_R}_{trigger}"], expected)
+
+
+@needs_hepdata
+def test_pp_skips_alice_iaa_when_compared_as_a_distribution(modules, monkeypatch):
+    _block, booked, _utils = _book_chjet(modules, monkeypatch, 2760, "IAA_pt_alice", is_AA=False, skip_AA_ratio=True)
     assert booked == []

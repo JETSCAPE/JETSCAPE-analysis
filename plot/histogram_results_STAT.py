@@ -1110,6 +1110,9 @@ class HistogramResults(common_base.CommonBase):
                                     self.suffix,
                                     is_AA=self.is_AA,
                                 )
+                                bins = self._pp_bins_on_ratio_if_unmeasured(
+                                    bins, block, observable_type, observable, centrality, centrality_index
+                                )
                                 if not bins.any():
                                     continue
 
@@ -1168,6 +1171,9 @@ class HistogramResults(common_base.CommonBase):
                                 centrality_index,
                                 self.suffix,
                                 is_AA=self.is_AA,
+                            )
+                            bins = self._pp_bins_on_ratio_if_unmeasured(
+                                bins, block, observable_type, observable, centrality, centrality_index
                             )
 
                             if not bins.any():
@@ -1237,6 +1243,19 @@ class HistogramResults(common_base.CommonBase):
                 # (construct_semi_inclusive_histogram), which runs AFTER aggregation -- the 1/N_trig
                 # normalization is non-linear, so doing it here per-file and then hadd-summing N files
                 # would over-count by n_files (verified on the 30-file large sample, 2026-06-04).
+
+    # -------------------------------------------------------------------------------------------
+    # pp booking of an R_AA-type observable without a measured pp table
+    # -------------------------------------------------------------------------------------------
+    def _pp_bins_on_ratio_if_unmeasured(self, bins, block, observable_type, observable, centrality, centrality_index):
+        """pp run, R_AA-type observable (skip_AA_ratio false) without a measured pp table: book the pp reference on
+        the AA ratio binning, as histogram_hadron_observables does, or the ratio has no denominator (e.g. ALICE I_AA
+        at 2.76 TeV: data are I_AA, no pp measurement). Otherwise return `bins` unchanged."""
+        if self.is_AA or bins.any() or block.get("skip_AA_ratio", False):
+            return bins
+        return self.plot_utils.bins_from_config(
+            block, self.sqrts, observable_type, observable, centrality, centrality_index, self.suffix, is_AA=True
+        )
 
     # -------------------------------------------------------------------------------------------
     # Histogram a single observable
