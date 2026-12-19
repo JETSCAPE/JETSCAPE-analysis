@@ -1366,6 +1366,16 @@ class PlotResults(common_base.CommonBase):
                     if pt_suffix and getattr(self, "pt", None):
                         pt_bin = int(pt_suffix.removeprefix("_pt"))
                         h.Scale(1.0 / (self.pt[pt_bin + 1] - self.pt[pt_bin]))
+                if observable in ["d12_atlas", "dR12_atlas"]:
+                    # ATLAS (arXiv:2504.04805, Fig. 1) publishes pp as d^2sigma/dpT dX and Pb+Pb as
+                    # (1/Nevt)(1/<TAA>) d^2N/dpT dX, in nb/GeV (nb/GeV^2 for sqrt(d12)), for ONE large-R
+                    # jet pT window. The analyzer applies that window itself and stores one value per jet
+                    # (no pt_suffix), so step (2) only divided by the d12/dR12 bin width: the pT window
+                    # width still has to be divided out, and mb converted to nb. Without this the pp MC
+                    # sat a flat factor 1e-6/51 below the data. The factor is the same for pp and AA, so
+                    # R_AA is unchanged.
+                    h.Scale(1.0e6)  # convert to nb
+                    h.Scale(1.0 / (self.pt[-1] - self.pt[0]))
                 if observable == "pt_cms":
                     h.Scale(1.0 / (2 * self.eta_cut))
                     h.Scale(1.0e6)  # convert to nb
